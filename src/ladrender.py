@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""ladrender.py — 把 ladparse.py 的网络模型渲染为梯形图 SVG（对标 Micro/WIN SMART）
+
+纯 SVG、无外部资源；中文走系统字体回退。
+用法：
+  python3 ladrender.py <model.json> [-o out.svg]
+  python3 ladrender.py <block.bin>  [-o out.svg]   # 直接吃块文件（自动调 ladparse）
+"""
+from __future__ import annotations
+import html
+import json
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+# ---------------------------------------------------------------- 几何参数
+CW = 116          # 网格列宽(px)
+RH = 46           # 网格行高(px)
+RAIL_X = 46       # 左母线 x
+HEAD_H = 34       # 网络标题栏高
+NET_GAP = 14      # 网络间距
+POU_HEAD_H = 40   # POU 标题栏高
+MARGIN = 18       # 页边距
+TOP = 18
+
+C_WIRE = '#1a1a1a'
+C_RAIL = '#333'
+C_LABEL = '#111'
+C_SUB = '#666'
+C_BOX_LINE = '#1f4e99'
+C_BOX_FILL = '#f2f7ff'
+C_BOX_TITLE = '#123366'
+C_HEAD_BG = '#eceff3'
+C_HEAD_FG = '#222'
+C_STL = '#999'
+C_LIB_BG = '#f7f3e8'
+
+
+def esc(s):
+    return html.escape(str(s), quote=True)
+
+
+class Svg:
+    def __init__(self):
+        self.parts = []
+
+    def add(self, s):
+        self.parts.append(s)
+
+    def line(self, x1, y1, x2, y2, stroke=C_WIRE, w=2, dash=None):
+        d = f' stroke-dasharray="{dash}"' if dash else ''
+        self.add(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                 f'stroke="{stroke}" stroke-width="{w}"{d}/>')
+
+    def rect(self, x, y, w, h, fill='none', stroke=C_WIRE, sw=2, rx=0):
+        self.add(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
+                 f'fill="{fill}" stroke="{stroke}" stroke-width="{sw}" rx="{rx}"/>')
+
+    def text(self, x, y, s, size=11, fill=C_LABEL, anchor='middle', weight='normal', style=''):
+        self.add(f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{fill}" '
+                 f'text-anchor="{anchor}" font-weight="{weight}" '
+                 f'font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif" {style}>{esc(s)}</text>')
+
+    def circle(self, cx, cy, r, stroke=C_WIRE, w=2, fill='none'):
+        self.add(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{fill}" stroke="{stroke}" stroke-width="{w}"/>')
+
+
+# ---------------------------------------------------------------- 单元格绘制
+
+def draw_contact(svg, cx, cy, operand, nc=False, edge=None, notc=False):
+    """触点：cy = 行中线。符号宽 30px。"""
+    x0, x1 = cx - 15, cx + 15
+    svg.line(cx - CW / 2, cy, x0, cy)
+    svg.line(x1, cy, cx + CW / 2, cy)
+    if notc:
+        svg.line(x0, cy - 12, x0, cy + 12)
+        svg.line(x1, cy - 12, x1, cy + 12)
+        svg.text(cx, cy + 4, 'NOT', size=10, weight='bold')
+    else:
+        svg.line(x0, cy - 12, x0, cy + 12)
+        svg.line(x1, cy - 12, x1, cy + 12)
+        if nc:
+            svg.line(x0 - 4, cy + 12, x1 + 4, cy - 12)
+        if edge:
+            svg.text(cx, cy + 4, edge, size=11, weight='bold')
+    if operand:
+        svg.text(cx, cy - 18, operand, size=11)
+
+
+def draw_coil(svg, cx, cy, operand, kind='coil', n=None):
+    svg.line(cx - CW / 2, cy, cx - 11, cy)
+    svg.line(cx + 11, cy, cx + CW / 2, cy)
+    if kind == 'coil':
+        svg.add(f'<path d="M {cx - 11:.1f} {cy - 12:.1f} A 12 12 0 0 0 {cx - 11:.1f} {cy + 12:.1f}" '
+                f'fill="none" stroke="{C_WIRE}" stroke-width="2"/>')
+        svg.add(f'<path d="M {cx + 11:.1f} {cy - 12:.1f} A 12 12 0 0 1 {cx + 11:.1f} {cy + 12:.1f}" '
+                f'fill="none" stroke="{C_WIRE}" stroke-width="2"/>')
+    else:  # set / reset：圆 + 字母
+        svg.circle(cx, cy, 11)
+        svg.text(cx, cy + 4, 'S' if kind == 'set' else 'R', size=11, weight='bold')
+    svg.text(cx, cy - 18, operand, size=11)
+    if n is not None:
+        svg.text(cx, cy + 24, str(n), size=10, fill=C_SUB)
+
+
+def draw_box(svg, cell, px, py, cw_px):
+    """盒：px,py = 左上角；cw_px = 每列像素宽。w/h 以网格列/行计。"""
+    w = cell.get('w', 2)
+    h = cell.get('h', 2)
+    bw = w * cw_px
+    bh = h * RH
+    mn = cell['mn']
+    title = cell.get('title') or mn
+    svg.rect(px, py, bw, bh, fill=C_BOX_FILL, stroke=C_BOX_LINE, sw=2, rx=3)
+    # 标题
+    svg.text(px + bw / 2, py + 16, title, size=12, weight='bold', fill=C_BOX_TITLE)
+    if mn in ('TON', 'TONR', 'TOF', 'TP'):
+        # 定时器号在盒上方右侧，PT 在左
+        svg.text(px + bw - 8, py - 6, cell.get('t') or '', size=11, anchor='end', weight='bold')
+        svg.line(px - 14, py + RH / 2, px, py + RH / 2)  # IN 引入
+        svg.text(px + 8, py + RH / 2 + 4, 'IN', size=10, anchor='start', fill=C_BOX_TITLE)
+        svg.text(px + 8, py + RH + RH / 2 + 4, 'PT', size=10, anchor='start', fill=C_BOX_TITLE)
+        svg.text(px - 8, py + RH + RH / 2 + 4, cell.get('pt') or '', size=10, anchor='end')
+        return
+    # CALL / 其他盒：左排 EN+IN，右排 ENO+OUT
+    pl = cell.get('pins_left', [])
+    pr = cell.get('pins_right', [])
+    for i, (nm, val) in enumerate(pl):
+        yy = py + i * RH + RH / 2
+        svg.line(px - 14 if i == 0 else px - 0, yy, px, yy)  # EN 引入线稍长
+        svg.text(px + 8, yy + 4, nm, size=10, anchor='start', fill=C_BOX_TITLE)
+        if val:
+            svg.text(px - 8, yy + 4, val, size=10, anchor='end')
+    for i, (nm, val) in enumerate(pr):
+        yy = py + i * RH + RH / 2
+        svg.line(px + bw, yy, px + bw + 14 if i == 0 else px + bw, yy)
+        svg.text(px + bw - 8, yy + 4, nm, size=10, anchor='end', fill=C_BOX_TITLE)
+        if val:
+            svg.text(px + bw + 8, yy + 4, val, size=10, anchor='start')
+
+
+# ---------------------------------------------------------------- 网络绘制
+
+def render_network(svg, net, x_rail, y0, width_px):
+    """在 y0 处绘制一个网络，返回占用高度。"""
+    cols = net['cols']
+    rows = net['rows']
+    # 标题栏
+    svg.rect(0, y0, width_px, HEAD_H, fill=C_HEAD_BG, stroke='none', sw=0)
+    net_no = net.get('net_no', net['index'] + 1)  # stl2lad 保留 STL 原网络号
+    head = f"网络 {net_no}"
+    if net.get('title'):
+        head += f"  {net['title']}"
+    svg.text(MARGIN, y0 + 22, head, size=13, anchor='start',
+             weight='bold', fill=C_HEAD_FG)
+    stl = ' ; '.join(net.get('stl', []))
+    maxch = max(10, int((width_px - 200) / 7.2))
+    if len(stl) > maxch:
+        stl = '…' + stl[-maxch:]
+    svg.text(width_px - MARGIN, y0 + 22, stl, size=9, anchor='end', fill=C_STL)
+    gy = y0 + HEAD_H + 10  # 网格顶
+
+    def cyp(row):
+        return gy + row * RH + RH / 2
+
+    def cxp(col):
+        return x_rail + col * CW + CW / 2
+
+    # 水平线：把每行被占用的列连通（相邻 cell 间的边界由各自线段相接）
+    rowmap = {}
+    for c in net['cells']:
+        rowmap.setdefault(c['row'], []).append(c)
+    wired_rows = {}
+    for row, cs in rowmap.items():
+        cols_occ = set()
+        for c in cs:
+            for k in range(c['col'], c['col'] + c.get('w', 1)):
+                cols_occ.add(k)
+        runs = []
+        for k in sorted(cols_occ):
+            if runs and k == runs[-1][1] + 1:
+                runs[-1][1] = k
+            else:
+                runs.append([k, k])
+        wired_rows[row] = runs
+        for a, b in runs:
+            x1 = x_rail + a * CW
+            x2 = x_rail + (b + 1) * CW
+            svg.line(x1, cyp(row), x2, cyp(row))
+    # 竖线（OR 合并线）
+    for v in net['vlinks']:
+        x = x_rail + (v['col'] + 1) * CW
+        svg.line(x, cyp(v['row0']), x, cyp(v['row1']))
+    # 左母线到首列的连接
+    for row, runs in wired_rows.items():
+        for a, b in runs:
+            if a == 0:
+                svg.line(x_rail, cyp(row), x_rail + CW / 2, cyp(row))
+    # cell 符号
+    for c in net['cells']:
+        t = c['type']
+        if t == 'HLINE':
+            continue
+        cx = cxp(c['col'])
+        cy = cyp(c['row'])
+        if t == 'NO':
+            draw_contact(svg, cx, cy, c['operand'])
+        elif t == 'NC':
+            draw_contact(svg, cx, cy, c['operand'], nc=True)
+        elif t == 'EU':
+            draw_contact(svg, cx, cy, c['operand'], edge='P')
+        elif t == 'ED':
+            draw_contact(svg, cx, cy, c['operand'], edge='N')
+        elif t == 'NOT':
+            draw_contact(svg, cx, cy, '', notc=True)
+        elif t == 'COIL':
+            draw_coil(svg, cx, cy, c['operand'], 'coil')
+        elif t == 'SET':
+            draw_coil(svg, cx, cy, c['operand'], 'set', c.get('n'))
+        elif t == 'RESET':
+            draw_coil(svg, cx, cy, c['operand'], 'reset', c.get('n'))
+        elif t == 'BOX':
+            draw_box(svg, c, x_rail + c['col'] * CW, gy + c['row'] * RH, CW)
+    # 母线
+    svg.line(x_rail, gy - 6, x_rail, gy + rows * RH + 6, stroke=C_RAIL, w=3)
+    return HEAD_H + 10 + rows * RH + 10 + NET_GAP
+
+
+POU_KIND_ZH = {'main': '主程序', 'sbr': '子程序', 'int': '中断程序'}
+
+
+def render(model):
+    # 先量总尺寸
+    maxcols = 0
+    total_h = TOP
+    for pou in model['pous']:
+        total_h += POU_HEAD_H + 8
+        if pou.get('protected'):
+            total_h += 34 + NET_GAP
+            continue
+        for net in pou['networks']:
+            maxcols = max(maxcols, net['cols'])
+            total_h += HEAD_H + 10 + net['rows'] * RH + 10 + NET_GAP
+    width = RAIL_X + maxcols * CW + 150 + MARGIN
+    width = max(width, 640)
+    svg = Svg()
+    svg.add(f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{total_h}" '
+            f'viewBox="0 0 {width} {total_h}">')
+    svg.add(f'<rect width="{width}" height="{total_h}" fill="white"/>')
+    svg.text(MARGIN, TOP - 2 + 4, f"S7-200 SMART 梯形图 · {model['block']}",
+             size=15, anchor='start', weight='bold')
+    y = TOP + 8
+    for pou in model['pous']:
+        kind_zh = POU_KIND_ZH.get(pou['type'], pou['type'])
+        svg.rect(0, y, width, POU_HEAD_H, fill='#dde6f2', stroke='none', sw=0)
+        label = f"{pou['name']}（{kind_zh} · {pou['type'].upper()}{pou['index']}）"
+        svg.text(MARGIN, y + 25, label, size=14, anchor='start', weight='bold', fill='#123')
+        y += POU_HEAD_H + 8
+        if pou.get('protected'):
+            rec = pou.get('library_record', {})
+            svg.rect(MARGIN, y, width - 2 * MARGIN, 30, fill=C_LIB_BG, stroke='#c8b878', sw=1, rx=3)
+            svg.text(MARGIN + 10, y + 20,
+                     f"库指令 · 加密保护（fe 1e 44 记录 {rec.get('length', '?')}B，内部网络不显示）",
+                     size=11, anchor='start', fill='#776611')
+            y += 30 + NET_GAP
+            continue
+        if not pou['networks']:
+            svg.text(MARGIN + 10, y + 16, '（空）', size=11, anchor='start', fill=C_SUB)
+            y += 24 + NET_GAP
+            continue
+        for net in pou['networks']:
+            y += render_network(svg, net, RAIL_X, y, width)
+    svg.add('</svg>')
+    return ''.join(svg.parts)
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument('input')
+    ap.add_argument('-o', '--output')
+    args = ap.parse_args()
+    if args.input.endswith('.json'):
+        model = json.load(open(args.input, encoding='utf-8'))
+    else:
+        import ladparse
+        model = ladparse.parse_block(args.input)
+    svg = render(model)
+    out = args.output or args.input.rsplit('.', 1)[0] + '_ladder.svg'
+    open(out, 'w', encoding='utf-8').write(svg)
+    print(f'写出 {out} ({len(svg)}B)')
+
+
+if __name__ == '__main__':
+    main()
