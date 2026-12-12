@@ -6,6 +6,17 @@
 用法：
   python3 ladrender.py <model.json> [-o out.svg]
   python3 ladrender.py <block.bin>  [-o out.svg]   # 直接吃块文件（自动调 ladparse）
+
+可选高亮（功率流监控用，powerflow.py 传入）：render(model, hl=HL)
+  HL = {
+    'color': '#d42a1f',            # 高亮色（可省，默认 C_HL）
+    'legend': '状态来源说明文字',   # 图注（可省）
+    'nets': { (pou_i, net_i): {    # 键 = (POU 序号, 网络序号)
+        'nodes': {(row, 列边界)},              # 导通（带电）节点
+        'cells': {(row, col): (左通, 右通, 元素通)},  # 单元格三态
+    }},
+  }
+  hl=None 时输出与旧版完全一致。
 """
 from __future__ import annotations
 import html
@@ -36,6 +47,13 @@ C_HEAD_BG = '#eceff3'
 C_HEAD_FG = '#222'
 C_STL = '#999'
 C_LIB_BG = '#f7f3e8'
+C_HL = '#d42a1f'      # 能流高亮色（仅 render(hl=…) 时出现）
+C_HL_W = 3            # 高亮线宽
+
+
+def _wc(on, color=C_HL):
+    """导通与否 → (颜色, 线宽)。"""
+    return (color, C_HL_W) if on else (C_WIRE, 2)
 
 
 def esc(s):
@@ -69,57 +87,73 @@ class Svg:
 
 # ---------------------------------------------------------------- 单元格绘制
 
-def draw_contact(svg, cx, cy, operand, nc=False, edge=None, notc=False):
-    """触点：cy = 行中线。符号宽 30px。"""
+def draw_contact(svg, cx, cy, operand, nc=False, edge=None, notc=False,
+                 hl=None, hl_color=C_HL):
+    """触点：cy = 行中线。符号宽 30px。hl=(左通,右通,元素通) 或 None。"""
     x0, x1 = cx - 15, cx + 15
-    svg.line(cx - CW / 2, cy, x0, cy)
-    svg.line(x1, cy, cx + CW / 2, cy)
+    l_on = r_on = e_on = False
+    if hl:
+        l_on, r_on, e_on = hl
+    svg.line(cx - CW / 2, cy, x0, cy, *_wc(l_on, hl_color))
+    svg.line(x1, cy, cx + CW / 2, cy, *_wc(r_on, hl_color))
+    sc, sw = _wc(e_on, hl_color)
     if notc:
-        svg.line(x0, cy - 12, x0, cy + 12)
-        svg.line(x1, cy - 12, x1, cy + 12)
+        svg.line(x0, cy - 12, x0, cy + 12, sc, sw)
+        svg.line(x1, cy - 12, x1, cy + 12, sc, sw)
         svg.text(cx, cy + 4, 'NOT', size=10, weight='bold')
     else:
-        svg.line(x0, cy - 12, x0, cy + 12)
-        svg.line(x1, cy - 12, x1, cy + 12)
+        svg.line(x0, cy - 12, x0, cy + 12, sc, sw)
+        svg.line(x1, cy - 12, x1, cy + 12, sc, sw)
         if nc:
-            svg.line(x0 - 4, cy + 12, x1 + 4, cy - 12)
+            svg.line(x0 - 4, cy + 12, x1 + 4, cy - 12, sc, sw)
         if edge:
             svg.text(cx, cy + 4, edge, size=11, weight='bold')
     if operand:
         svg.text(cx, cy - 18, operand, size=11)
 
 
-def draw_coil(svg, cx, cy, operand, kind='coil', n=None):
-    svg.line(cx - CW / 2, cy, cx - 11, cy)
-    svg.line(cx + 11, cy, cx + CW / 2, cy)
+def draw_coil(svg, cx, cy, operand, kind='coil', n=None, hl=None, hl_color=C_HL):
+    """线圈：hl=(左通,右通,元素通) 或 None。"""
+    l_on = r_on = e_on = False
+    if hl:
+        l_on, r_on, e_on = hl
+    svg.line(cx - CW / 2, cy, cx - 11, cy, *_wc(l_on, hl_color))
+    svg.line(cx + 11, cy, cx + CW / 2, cy, *_wc(r_on, hl_color))
+    sc, sw = _wc(e_on, hl_color)
     if kind == 'coil':
         svg.add(f'<path d="M {cx - 11:.1f} {cy - 12:.1f} A 12 12 0 0 0 {cx - 11:.1f} {cy + 12:.1f}" '
-                f'fill="none" stroke="{C_WIRE}" stroke-width="2"/>')
+                f'fill="none" stroke="{sc}" stroke-width="{sw}"/>')
         svg.add(f'<path d="M {cx + 11:.1f} {cy - 12:.1f} A 12 12 0 0 1 {cx + 11:.1f} {cy + 12:.1f}" '
-                f'fill="none" stroke="{C_WIRE}" stroke-width="2"/>')
+                f'fill="none" stroke="{sc}" stroke-width="{sw}"/>')
     else:  # set / reset：圆 + 字母
-        svg.circle(cx, cy, 11)
+        svg.circle(cx, cy, 11, stroke=sc, w=sw)
         svg.text(cx, cy + 4, 'S' if kind == 'set' else 'R', size=11, weight='bold')
     svg.text(cx, cy - 18, operand, size=11)
     if n is not None:
         svg.text(cx, cy + 24, str(n), size=10, fill=C_SUB)
 
 
-def draw_box(svg, cell, px, py, cw_px):
-    """盒：px,py = 左上角；cw_px = 每列像素宽。w/h 以网格列/行计。"""
+def draw_box(svg, cell, px, py, cw_px, hl=None, hl_color=C_HL):
+    """盒：px,py = 左上角；cw_px = 每列像素宽。w/h 以网格列/行计。
+    hl=(左通,右通,元素通) 或 None：元素通=EN 带电 → 边框/EN·ENO 引线高亮。"""
+    l_on = r_on = e_on = False
+    if hl:
+        l_on, r_on, e_on = hl
+    sc, sw = _wc(e_on, hl_color)
+    box_line = sc if (hl and e_on) else C_BOX_LINE
     w = cell.get('w', 2)
     h = cell.get('h', 2)
     bw = w * cw_px
     bh = h * RH
     mn = cell['mn']
     title = cell.get('title') or mn
-    svg.rect(px, py, bw, bh, fill=C_BOX_FILL, stroke=C_BOX_LINE, sw=2, rx=3)
+    svg.rect(px, py, bw, bh, fill=C_BOX_FILL, stroke=box_line, sw=sw, rx=3)
     # 标题
     svg.text(px + bw / 2, py + 16, title, size=12, weight='bold', fill=C_BOX_TITLE)
     if mn in ('TON', 'TONR', 'TOF', 'TP'):
         # 定时器号在盒上方右侧，PT 在左
         svg.text(px + bw - 8, py - 6, cell.get('t') or '', size=11, anchor='end', weight='bold')
-        svg.line(px - 14, py + RH / 2, px, py + RH / 2)  # IN 引入
+        svg.line(px - 14, py + RH / 2, px, py + RH / 2, *_wc(l_on, hl_color))  # IN 引入
         svg.text(px + 8, py + RH / 2 + 4, 'IN', size=10, anchor='start', fill=C_BOX_TITLE)
         svg.text(px + 8, py + RH + RH / 2 + 4, 'PT', size=10, anchor='start', fill=C_BOX_TITLE)
         svg.text(px - 8, py + RH + RH / 2 + 4, cell.get('pt') or '', size=10, anchor='end')
@@ -129,13 +163,15 @@ def draw_box(svg, cell, px, py, cw_px):
     pr = cell.get('pins_right', [])
     for i, (nm, val) in enumerate(pl):
         yy = py + i * RH + RH / 2
-        svg.line(px - 14 if i == 0 else px - 0, yy, px, yy)  # EN 引入线稍长
+        svg.line(px - 14 if i == 0 else px - 0, yy, px, yy,
+                 *_wc(l_on if i == 0 else False, hl_color))  # EN 引入线稍长
         svg.text(px + 8, yy + 4, nm, size=10, anchor='start', fill=C_BOX_TITLE)
         if val:
             svg.text(px - 8, yy + 4, val, size=10, anchor='end')
     for i, (nm, val) in enumerate(pr):
         yy = py + i * RH + RH / 2
-        svg.line(px + bw, yy, px + bw + 14 if i == 0 else px + bw, yy)
+        svg.line(px + bw, yy, px + bw + 14 if i == 0 else px + bw, yy,
+                 *_wc(r_on if i == 0 else False, hl_color))
         svg.text(px + bw - 8, yy + 4, nm, size=10, anchor='end', fill=C_BOX_TITLE)
         if val:
             svg.text(px + bw + 8, yy + 4, val, size=10, anchor='start')
@@ -143,8 +179,11 @@ def draw_box(svg, cell, px, py, cw_px):
 
 # ---------------------------------------------------------------- 网络绘制
 
-def render_network(svg, net, x_rail, y0, width_px):
-    """在 y0 处绘制一个网络，返回占用高度。"""
+def render_network(svg, net, x_rail, y0, width_px, hl=None, hl_color=C_HL):
+    """在 y0 处绘制一个网络，返回占用高度。
+    hl=None → 普通渲染（与旧版逐字节一致）；
+    hl={'nodes':{(row,边界)}, 'cells':{(row,col):(左通,右通,元素通)}} → 功率流高亮。
+    """
     cols = net['cols']
     rows = net['rows']
     # 标题栏
@@ -169,6 +208,17 @@ def render_network(svg, net, x_rail, y0, width_px):
         return x_rail + col * CW + CW / 2
 
     # 水平线：把每行被占用的列连通（相邻 cell 间的边界由各自线段相接）
+    hl_nodes = hl.get('nodes', set()) if hl else set()
+    hl_cells = hl.get('cells', {}) if hl else {}
+
+    def seg_on(row, k):
+        """列 k 线段导通 = 该列元素的输出侧带电（RLO 流向观点）；
+        无 cell 记录时退化为两端节点均带电。"""
+        c = hl_cells.get((row, k))
+        if c is not None:
+            return bool(c[1])
+        return (row, k) in hl_nodes and (row, k + 1) in hl_nodes
+
     rowmap = {}
     for c in net['cells']:
         rowmap.setdefault(c['row'], []).append(c)
@@ -186,43 +236,63 @@ def render_network(svg, net, x_rail, y0, width_px):
                 runs.append([k, k])
         wired_rows[row] = runs
         for a, b in runs:
-            x1 = x_rail + a * CW
-            x2 = x_rail + (b + 1) * CW
-            svg.line(x1, cyp(row), x2, cyp(row))
-    # 竖线（OR 合并线）
+            if hl is None:
+                svg.line(x_rail + a * CW, cyp(row), x_rail + (b + 1) * CW, cyp(row))
+            else:
+                for k in range(a, b + 1):      # 高亮模式：按列边界分段着色
+                    svg.line(x_rail + k * CW, cyp(row), x_rail + (k + 1) * CW,
+                             cyp(row), *_wc(seg_on(row, k), hl_color))
+    # 竖线（OR 合并线；纯导线 → 任一端带电即亮）
     for v in net['vlinks']:
         x = x_rail + (v['col'] + 1) * CW
-        svg.line(x, cyp(v['row0']), x, cyp(v['row1']))
+        if hl is None:
+            svg.line(x, cyp(v['row0']), x, cyp(v['row1']))
+        else:
+            bnd = v['col'] + 1
+            for r in range(v['row0'], max(v['row1'], v['row0'] + 1)):
+                on = (r, bnd) in hl_nodes or (r + 1, bnd) in hl_nodes
+                svg.line(x, cyp(r), x, cyp(min(r + 1, v['row1'])),
+                         *_wc(on, hl_color))
     # 左母线到首列的连接
     for row, runs in wired_rows.items():
         for a, b in runs:
             if a == 0:
-                svg.line(x_rail, cyp(row), x_rail + CW / 2, cyp(row))
+                if hl is None:
+                    svg.line(x_rail, cyp(row), x_rail + CW / 2, cyp(row))
+                else:
+                    svg.line(x_rail, cyp(row), x_rail + CW / 2, cyp(row),
+                             *_wc((row, 0) in hl_nodes, hl_color))
     # cell 符号
     for c in net['cells']:
         t = c['type']
+        chl = hl_cells.get((c['row'], c['col'])) if hl else None
         if t == 'HLINE':
+            if hl is not None and chl:   # 高亮模式补画 HLINE 段（普通模式由行线覆盖）
+                svg.line(x_rail + c['col'] * CW, cyp(c['row']),
+                         x_rail + (c['col'] + 1) * CW, cyp(c['row']),
+                         *_wc(chl[2], hl_color))
             continue
         cx = cxp(c['col'])
         cy = cyp(c['row'])
         if t == 'NO':
-            draw_contact(svg, cx, cy, c['operand'])
+            draw_contact(svg, cx, cy, c['operand'], hl=chl, hl_color=hl_color)
         elif t == 'NC':
-            draw_contact(svg, cx, cy, c['operand'], nc=True)
+            draw_contact(svg, cx, cy, c['operand'], nc=True, hl=chl, hl_color=hl_color)
         elif t == 'EU':
-            draw_contact(svg, cx, cy, c['operand'], edge='P')
+            draw_contact(svg, cx, cy, c['operand'], edge='P', hl=chl, hl_color=hl_color)
         elif t == 'ED':
-            draw_contact(svg, cx, cy, c['operand'], edge='N')
+            draw_contact(svg, cx, cy, c['operand'], edge='N', hl=chl, hl_color=hl_color)
         elif t == 'NOT':
-            draw_contact(svg, cx, cy, '', notc=True)
+            draw_contact(svg, cx, cy, '', notc=True, hl=chl, hl_color=hl_color)
         elif t == 'COIL':
-            draw_coil(svg, cx, cy, c['operand'], 'coil')
+            draw_coil(svg, cx, cy, c['operand'], 'coil', hl=chl, hl_color=hl_color)
         elif t == 'SET':
-            draw_coil(svg, cx, cy, c['operand'], 'set', c.get('n'))
+            draw_coil(svg, cx, cy, c['operand'], 'set', c.get('n'), hl=chl, hl_color=hl_color)
         elif t == 'RESET':
-            draw_coil(svg, cx, cy, c['operand'], 'reset', c.get('n'))
+            draw_coil(svg, cx, cy, c['operand'], 'reset', c.get('n'), hl=chl, hl_color=hl_color)
         elif t == 'BOX':
-            draw_box(svg, c, x_rail + c['col'] * CW, gy + c['row'] * RH, CW)
+            draw_box(svg, c, x_rail + c['col'] * CW, gy + c['row'] * RH, CW,
+                     hl=chl, hl_color=hl_color)
     # 母线
     svg.line(x_rail, gy - 6, x_rail, gy + rows * RH + 6, stroke=C_RAIL, w=3)
     return HEAD_H + 10 + rows * RH + 10 + NET_GAP
@@ -231,10 +301,15 @@ def render_network(svg, net, x_rail, y0, width_px):
 POU_KIND_ZH = {'main': '主程序', 'sbr': '子程序', 'int': '中断程序'}
 
 
-def render(model):
+def render(model, hl=None):
+    """渲染整个块模型。hl=None → 与旧版逐字节一致；
+    hl={'color'?, 'legend'?, 'nets':{(pou_i,net_i):{'nodes','cells'}}} → 功率流高亮。"""
+    hl_nets = (hl or {}).get('nets', {})
+    hl_color = (hl or {}).get('color', C_HL)
+    legend = (hl or {}).get('legend')
     # 先量总尺寸
     maxcols = 0
-    total_h = TOP
+    total_h = TOP + (18 if legend else 0)
     for pou in model['pous']:
         total_h += POU_HEAD_H + 8
         if pou.get('protected'):
@@ -251,8 +326,11 @@ def render(model):
     svg.add(f'<rect width="{width}" height="{total_h}" fill="white"/>')
     svg.text(MARGIN, TOP - 2 + 4, f"S7-200 SMART 梯形图 · {model['block']}",
              size=15, anchor='start', weight='bold')
-    y = TOP + 8
-    for pou in model['pous']:
+    if legend:   # 功率流图注：独立一行（样例线 + 状态来源说明），不与标题争抢
+        svg.line(MARGIN, TOP + 16, MARGIN + 26, TOP + 16, stroke=hl_color, w=C_HL_W)
+        svg.text(MARGIN + 32, TOP + 20, legend, size=10, anchor='start', fill=C_SUB)
+    y = TOP + 8 + (18 if legend else 0)
+    for pou_i, pou in enumerate(model['pous']):
         kind_zh = POU_KIND_ZH.get(pou['type'], pou['type'])
         svg.rect(0, y, width, POU_HEAD_H, fill='#dde6f2', stroke='none', sw=0)
         label = f"{pou['name']}（{kind_zh} · {pou['type'].upper()}{pou['index']}）"
@@ -271,7 +349,9 @@ def render(model):
             y += 24 + NET_GAP
             continue
         for net in pou['networks']:
-            y += render_network(svg, net, RAIL_X, y, width)
+            y += render_network(svg, net, RAIL_X, y, width,
+                                hl=hl_nets.get((pou_i, net['index'])) if hl else None,
+                                hl_color=hl_color)
     svg.add('</svg>')
     return ''.join(svg.parts)
 

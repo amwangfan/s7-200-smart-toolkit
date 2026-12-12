@@ -3,8 +3,9 @@
 一套**纯 Linux、纯 Python、不依赖任何西门子软件**的 S7-200 SMART PLC 工具链，
 以及对 Micro/WIN SMART 私有协议与文件格式的逆向工程文档。
 
-核心能力：**编译（STL→字节码）、组块、下载（0xFA 协议）、上传、RUN/STOP、
-实时监控、反汇编、梯形图重建（块→SVG / STL→SVG）、.smart 工程文件读写、设备发现**。
+核心能力：**编译（STL→字节码）、组块（OB1/SDB0/DB1）、下载（0xFA 协议）、上传、
+RUN/STOP、实时监控、密码鉴权、诊断缓冲、时钟读写、I/Q 强制、在线比较、
+反汇编、梯形图重建（块→SVG / STL→SVG）、功率流监控渲染、.smart 工程文件读写、设备发现**。
 
 > Reverse-engineered documentation and an open toolchain for the Siemens
 > S7-200 SMART PLC: assemble STL to bytecode, build block images, download to
@@ -23,6 +24,12 @@
 | 元数据加扰 | 固定密钥流 XOR（k[i]=(k0+0x29·i)&0xFF，种子=块头 CRC16），可逆双向 | [blob-codec](docs/blob-codec.md) |
 | 梯形图 | PLC 块不存坐标；**图形=指令流+网络边界表**，可完整重建为 SVG | [ladder-format](docs/ladder-format.md) |
 | 工程文件 | .smart = 头 + 盐 + 口令散列 + zlib 单流；网络/单元格结构已解析 | [smart-format-notes](docs/smart-format-notes.md) |
+| **密码鉴权** | USERDATA 质询-应答：HMAC_SHA1(固件内 44B 常量, SHA1(口令‖会话)‖质询)，口令不上线 | [auth](docs/auth.md) |
+| **诊断缓冲** | 经典 SZL 被 SMART 固件全拒；事件历史走 USERDATA 组 0x48（10B/条 BCD 时间戳记录） | [diagnostics](docs/diagnostics.md) |
+| **时钟** | USERDATA 组 0x47：BCD 读写时钟、星期、扩展/DST 状态 | [clock](docs/clock.md) |
+| **强制** | USERDATA 组 0x48 sub=0x0b：S7ANY 地址项强制/解除 I/Q（位强制仅 I/Q） | [force](docs/force.md) |
+| **SDB 系统块** | 原文记录序列 [长度][参数ID]…：端口/断电保持/启动/以太网/权限等级等偏移表全解 | [sdb-format](docs/sdb-format.md) |
+| **DB 数据块** | Area1=V 区初始值大端镜像 + Area3 zlib 元数据（页记录/标签） | [db-format](docs/db-format.md) |
 
 ## 快速开始
 
@@ -43,6 +50,20 @@ python3 src/download_block.py --help     # 上传见 src/upload.py
 python3 src/s7dec.py myblocks/OB1.bin    # 反汇编
 python3 src/ladparse.py myblocks/OB1.bin # 块→梯形图 JSON 模型→SVG
 python3 src/stl2lad.py  examples/sorting.stl   # STL→梯形图 SVG（正向）
+
+# ⑤ 运维四件套（密码鉴权 / 诊断 / 时钟 / 强制）
+python3 src/plc_auth.py  --ip 192.168.1.10 --password 123456   # 受保护 CPU 鉴权
+python3 src/plc_diag.py  --ip 192.168.1.10                     # 事件历史
+python3 src/plc_clock.py --ip 192.168.1.10 --set-now           # 校时
+python3 src/plc_force.py --ip 192.168.1.10 --force Q0.0=1 --yes
+
+# ⑥ 在线比较与功率流监控
+python3 src/compare.py   myblocks/OB1.bin --ip 192.168.1.10    # 工程 vs PLC
+python3 src/powerflow.py myblocks/OB1.bin --state state.json -o live.svg
+
+# ⑦ SDB/DB 编译（系统配置 / V 区初始值）
+python3 src/sdb_build.py station.json -o SDB0.bin
+python3 src/db_build.py  init_values.json -o DB1.bin
 ```
 
 ## 目录
@@ -64,6 +85,15 @@ src/
   discover.py      设备发现（LLDP 监听 + ARP 扫描 + S7 握手探测）
   build_ob1.py     STL→块 一条命令
   download_block.py 块→PLC 一条命令
+  compare.py       在线比较（时间戳掩码字节比对 / 反汇编语义 diff）
+  powerflow.py     梯形图功率流求值与监控渲染（SVG 高亮能流通路）
+  plc_auth.py      CPU 密码鉴权（质询-应答，口令不上线）
+  plc_diag.py      诊断缓冲/事件历史读取
+  plc_clock.py     时钟读写
+  plc_force.py     I/Q 强制表（--yes 显式确认）
+  sdb_build.py     SDB0 系统块解析+编译（端口/断电保持/启动/以太网/权限）
+  db_build.py      DB1 数据块解析+编译（V 区初始值镜像）
+  selftest_sdb_db.py SDB/DB round-trip 自测
 examples/
   sorting.stl      物料分拣示例程序（皮带+三气缸+传感器分类）
 docs/              全部逆向工程文档（每条结论附证据位置）
@@ -75,8 +105,10 @@ docs/              全部逆向工程文档（每条结论附证据位置）
   常规做法：下载一个三行的 V→Q 镜像转发程序后，写 VB100/VB101 即驱动 QB0/QB1。
 - 库 POU（如 USS 协议库）在块内是加密记录体；自建块可嵌入从已有工程提取的库，
   但库的 V 区基址需与工程分配一致。
-- 密码保护的 PLC/工程未覆盖（协议入口已定位，见 protocol-map）。
+- CPU 密码鉴权已实现（plc_auth.py）；权限等级无独立查询服务，只能由错误码间接判定。
+  "列出强制表"服务在固件中未发现（官方软件应为本地维护状态）。
 - 多 POU（SBR/INT 带代码）组块预留接口未实现，当前支持 MAIN 单 POU。
+- SDB 编译覆盖端口/断电保持/启动/以太网/权限等级；信号模块/运动轴记录按默认模板输出。
 
 ## 方法与验证
 
