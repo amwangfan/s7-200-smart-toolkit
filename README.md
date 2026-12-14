@@ -20,7 +20,7 @@ RUN/STOP、实时监控、密码鉴权、诊断缓冲、时钟读写、I/Q 强�
 | 网口服务面 | 仅 80（网页声明）+102（S7）；S7 子集=数据读写+块上传+P_PROGRAM；**标准块下载 0x1A 不存在** | [protocol-map](docs/protocol-map.md) |
 | **下载协议** | **SMART 用功能码 0xFA**（非 0x1A）→ 0xFB 分片推送 → 0xFC 结束 → PI 服务 _INSE 激活 | [download-flow](docs/download-flow-detailed.md) |
 | 块容器 | 36B 头（"pp" 签名）+ 代码段 + 元数据段；**头内无内容校验和**，[16:28] 只是双时间戳 | [block-format](docs/block-format.md) / [checksum](docs/checksum-analysis.md) |
-| 字节码 | STL 指令→字节码完整编码表（位逻辑紧凑 2B、定时器、库调用描述子链……） | [bytecode-encoding](docs/bytecode-encoding.md) |
+| 字节码 | STL 指令→字节码完整编码表（**253 助记符**：位逻辑紧凑 2B、比较/运算/字逻辑/移位/码制/字符串全家族、REAL 字面量、间接指针） | [bytecode-encoding](docs/bytecode-encoding.md) |
 | 元数据加扰 | 固定密钥流 XOR（k[i]=(k0+0x29·i)&0xFF，种子=块头 CRC16），可逆双向 | [blob-codec](docs/blob-codec.md) |
 | 梯形图 | PLC 块不存坐标；**图形=指令流+网络边界表**，可完整重建为 SVG | [ladder-format](docs/ladder-format.md) |
 | 工程文件 | .smart = 头 + 盐 + 口令散列 + zlib 单流；网络/单元格结构已解析 | [smart-format-notes](docs/smart-format-notes.md) |

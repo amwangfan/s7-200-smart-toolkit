@@ -95,6 +95,8 @@ def transfer(cell, power_in, state, first_scan):
         return power_in and v == 0, v == 0, None
     if t in ("EU", "ED"):
         return power_in, True, "沿检测按直通处理（静态快照无法求值沿）"
+    if t == "CMP":
+        return power_in, True, "比较触点按直通处理（静态快照无法求值比较）"
     if t == "NOT":
         return (not power_in), True, None
     if t in ("COIL", "SET", "RESET"):

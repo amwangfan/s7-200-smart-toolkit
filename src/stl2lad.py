@@ -32,7 +32,9 @@ import ladrender  # noqa: E402
 # 位逻辑（1 个位操作数）
 _BIT1 = ('LD', 'LDN', 'A', 'AN', 'O', 'ON', '=')
 # 无操作数
-_NOOP = ('EU', 'ED', 'NOT', 'ALD', 'OLD', 'LPS', 'LRD', 'LPP', 'NOP', 'MEND')
+_NOOP = ('EU', 'ED', 'NOT', 'ALD', 'OLD', 'LPS', 'LRD', 'LPP', 'NOP', 'MEND',
+         'RET', 'CRET', 'RETI', 'CRETI', 'STOP', 'END', 'AENO', 'NEXT', 'WDR',
+         'SCRE', 'CSCRE')
 # 置位/复位（位, 数量）
 _SR = ('S', 'R', 'SI', 'RI')
 # 定时器/计数器（号, 预设值）
@@ -63,7 +65,8 @@ PIN_TABLE = {
                   ('Done', 'OUT'), ('Error', 'OUT')],
 }
 
-_NET_RE = re.compile(r'^\s*//\s*网络\s*(\d+)\s*[：:：-]?\s*(.*)$')
+# 网络划分：`// 网络N：标题` 注释 或 Micro/WIN 导出的裸 `Network N` 行（标题取紧随的 // 注释）
+_NET_RE = re.compile(r'^\s*(?://\s*)?(?:网络|Network)\s*(\d+)\s*[：:：\-]?\s*(.*)$', re.IGNORECASE)
 
 
 def _num(s):
@@ -98,6 +101,9 @@ def parse_stl(text):
             cur = {'net_no': int(m.group(1)), 'title': m.group(2).strip(), 'instrs': []}
             continue
         if line.startswith('//'):
+            # 裸 Network N 形式：紧随的首条注释作为网络标题
+            if cur is not None and not cur['instrs'] and not cur['title']:
+                cur['title'] = line[2:].strip()
             continue
         line = line.split('//', 1)[0].strip()  # 行尾注释
         if not line:
@@ -108,6 +114,9 @@ def parse_stl(text):
         net = ensure()
         if mn in _NOOP:
             net['instrs'].append(ladparse.Instr(ln, mn, [], None, 1))
+        elif ladparse.CMP_RE.match(mn):
+            # 比较触点（LDB=/LDW>=/AR<…）：操作数原样保留（地址/字面量/实数）
+            net['instrs'].append(ladparse.Instr(ln, mn, ops, None, 1 + len(ops)))
         elif mn in _TIMER:
             # TON/TOF...: 操作数保持字符串（build_tree 会处理 '#' 前缀）
             net['instrs'].append(ladparse.Instr(ln, mn, ops, None, 1 + len(ops)))

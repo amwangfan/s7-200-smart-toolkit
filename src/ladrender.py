@@ -112,6 +112,23 @@ def draw_contact(svg, cx, cy, operand, nc=False, edge=None, notc=False,
         svg.text(cx, cy - 18, operand, size=11)
 
 
+def draw_cmp(svg, cx, cy, cell, hl=None, hl_color=C_HL):
+    """比较触点：触点框 + 上行 op0、中行关系、下行 op1（对标 Micro/WIN 比较单元）。"""
+    l_on = r_on = e_on = False
+    if hl:
+        l_on, r_on, e_on = hl
+    x0, x1 = cx - 26, cx + 26
+    svg.line(cx - CW / 2, cy, x0, cy, *_wc(l_on, hl_color))
+    svg.line(x1, cy, cx + CW / 2, cy, *_wc(r_on, hl_color))
+    sc, sw = _wc(e_on, hl_color)
+    svg.line(x0, cy - 15, x0, cy + 15, sc, sw)
+    svg.line(x1, cy - 15, x1, cy + 15, sc, sw)
+    rel = cell.get('mn', '')[2:] or cell.get('mn', '')
+    svg.text(cx, cy - 20, cell.get('op0', ''), size=10)
+    svg.text(cx, cy + 4, rel, size=10, weight='bold')
+    svg.text(cx, cy + 26, cell.get('op1', ''), size=10)
+
+
 def draw_coil(svg, cx, cy, operand, kind='coil', n=None, hl=None, hl_color=C_HL):
     """线圈：hl=(左通,右通,元素通) 或 None。"""
     l_on = r_on = e_on = False
@@ -284,6 +301,8 @@ def render_network(svg, net, x_rail, y0, width_px, hl=None, hl_color=C_HL):
             draw_contact(svg, cx, cy, c['operand'], edge='N', hl=chl, hl_color=hl_color)
         elif t == 'NOT':
             draw_contact(svg, cx, cy, '', notc=True, hl=chl, hl_color=hl_color)
+        elif t == 'CMP':
+            draw_cmp(svg, cx, cy, c, hl=chl, hl_color=hl_color)
         elif t == 'COIL':
             draw_coil(svg, cx, cy, c['operand'], 'coil', hl=chl, hl_color=hl_color)
         elif t == 'SET':

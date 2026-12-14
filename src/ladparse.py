@@ -21,6 +21,7 @@
 """
 from __future__ import annotations
 import os
+import re
 import struct
 import sys
 import json
@@ -75,89 +76,53 @@ class NetReader(s7dec.Reader):
     pass
 
 
+# 比较触点：^(LD|A|O)(B|W|D|R|S)(=|<>|>=|<=|>|<)$ —— LAD 中是比较触点单元而非盒
+CMP_RE = re.compile(r'^(LD|A|O)([BWDRS])(=|<>|>=|<=|>|<)$')
+
+# 比较指令 → sig LAD 单元格类型码（s7200.sig "LAD单元格" 列；A/O 变体与 LD 同码）
+CMP_CELL = {
+    'B=': 0xaa, 'B<>': 0xab, 'B>=': 0xac, 'B<=': 0xad, 'B>': 0xae, 'B<': 0xaf,
+    'W=': 0xb0, 'W<>': 0xb1, 'W>=': 0xb2, 'W<=': 0xb3, 'W>': 0xb4, 'W<': 0xb5,
+    'D=': 0xb6, 'D<>': 0xb7, 'D>=': 0xb8, 'D<=': 0xb9, 'D>': 0xba, 'D<': 0xbb,
+    'R=': 0xbc, 'R<>': 0xbd, 'R>=': 0xbe, 'R<=': 0xbf, 'R>': 0xc0, 'R<': 0xc1,
+    'S=': 0xc2, 'S<>': 0xc3,
+}
+
+
 def decode_network(buf: bytes):
-    """解码一个网络字节块为指令列表。复用 s7dec 的格式机，但补齐多操作数收集。"""
+    """解码一个网络字节块为指令列表。直接复用 s7dec 的全指令格式机。"""
     r = NetReader(buf)
     out = []
     while r.left() > 0:
         off = r.p
-        b = r.u8()
-        if b < 0x80:  # FormatA 紧凑位逻辑
-            b1 = r.u8()
-            w = (b << 8) | b1
-            op, area = b >> 4, (b >> 1) & 7
-            bit, addr = (w >> 6) & 7, w & 0x3f
-            if area in s7dec.AREA_BITFLAT:
-                addr, bit = addr * 8 + bit, 0
-            mn, nc = COMPACT_OP[op]
-            out.append(Instr(off, mn, [s7dec.fmt_addr(area, addr, bit, 1)], (b, b1), 2))
+        try:
+            o, mn, ops, aux = s7dec._step(r, off)
+        except (IndexError, ValueError):
+            out.append(Instr(off, '<截断>', [], None, r.p - off))
+            break
+        if mn == '<库记录fe1e44>':
+            break
+        if mn == 'CALL' and ops and str(ops[0]).startswith('<') :  # 库盒调用 fe 23
+            sub = int(str(ops[0]).split(':')[1].rstrip('>'))
+            out.append(Instr(off, 'CALL_LIB', [sub] + list(ops[1:]), None, r.p - off))
             continue
-        if (b & 0x70) == 0 and b < 0x90:  # FormatB：80|op + 2B 位操作数
-            op = b & 0x7f
-            if op < 7:
-                area, addr, bit = s7dec.read_operand(r, 1)
-                mn, nc = COMPACT_OP[op]
-                out.append(Instr(off, mn, [s7dec.fmt_addr(area, addr, bit, 1)], None, r.p - off))
-                continue
-            raise ValueError(f'FormatB op={op} 未支持 @{off}')
-        if b == 0xfe:
-            b2 = r.u8()
-            mn, cls = s7dec.OPC_FE.get(b2, (None, None))
-            if mn is None:
-                raise ValueError(f'fe {b2:02x} 未知 @{off}')
-            if cls == 'E':  # S/SI/R/RI
-                t = r.u8()
-                assert t == 0x01, f'S/R 首操作数类型 {t:#x}'
-                area, addr, bit = s7dec.read_operand(r, 1)
-                t2 = r.u8()
-                assert t2 == 0x40, f'S/R 数量类型 {t2:#x}'
-                n = r.u8()
-                out.append(Instr(off, mn, [s7dec.fmt_addr(area, addr, bit, 1), n], None, r.p - off))
-                continue
-            if cls == 'I':  # TOF/TP
-                desc = r.u8()
-                ops = [s7dec.read_D_operand(r, desc >> 4), s7dec.read_D_operand(r, desc & 0xf)]
-                out.append(Instr(off, mn, ops, None, r.p - off))
-                continue
-            if cls == 'J':  # 库盒调用
-                n = r.u8()
-                tag = r.u16(); sub = r.u16()
-                ops = []
-                for _ in range(n - 1):
-                    desc = r.u16()
-                    ops.append(s7dec.read_J_operand(r, desc))
-                out.append(Instr(off, 'CALL_LIB', [sub] + ops, None, r.p - off))
-                continue
-            raise ValueError(f'fe {b2:02x} cls={cls} 未支持')
-        mn, cls = s7dec.OPC.get(b, (None, None))
-        if mn is None:
-            raise ValueError(f'opcode {b:02x} 未知 @{off}')
-        if cls == 'C':
-            out.append(Instr(off, mn, [], None, 1))
-        elif cls == 'F':
-            out.append(Instr(off, mn, [r.u8()], None, 2))
-        elif cls == 'G':
-            out.append(Instr(off, mn, [r.u16()], None, 3))
-        elif cls == 'D':
-            desc = r.u8()
-            ops = [s7dec.read_D_operand(r, desc >> 4), s7dec.read_D_operand(r, desc & 0xf)]
-            # TON/TONR/TOF: 定时器号与 PT 都是 BE16 立即数（desc=0x44）
-            out.append(Instr(off, mn, ops, None, r.p - off))
-        else:
-            raise ValueError(f'{mn} cls={cls} 未支持')
+        if mn in ('CALL', 'SBR', 'INT', 'JMP', 'LBL', 'NOP') and ops:
+            ops = [int(ops[0])]                       # F/G 格式：保持旧版 int 类型（POU 号查表用）
+        out.append(Instr(off, mn, list(ops), None, r.p - off))
     return out
 
 
 # ------------------------------------------------------------------ STL → LAD 布局
 
 class Expr:
-    """触点表达式树：leaf / and / or。neg=True 常闭，edge='P'/'N' 沿，notc=NOT 单元。"""
-    __slots__ = ('kind', 'operand', 'neg', 'children', 'edge', 'notc')
+    """触点表达式树：leaf / and / or。neg=True 常闭，edge='P'/'N' 沿，notc=NOT 单元。
+    cmp=(mn, op0, op1) 时为比较触点（LDB=/LDW>=…）。"""
+    __slots__ = ('kind', 'operand', 'neg', 'children', 'edge', 'notc', 'cmp')
 
-    def __init__(self, kind, operand=None, neg=False, children=None, edge=None, notc=False):
+    def __init__(self, kind, operand=None, neg=False, children=None, edge=None, notc=False, cmp=None):
         self.kind, self.operand, self.neg = kind, operand, neg
         self.children = children or []
-        self.edge, self.notc = edge, notc
+        self.edge, self.notc, self.cmp = edge, notc, cmp
 
     def height(self):
         if self.kind == 'leaf':
@@ -168,6 +133,8 @@ class Expr:
 
     def __repr__(self):
         if self.kind == 'leaf':
+            if self.cmp:
+                return f'[CMP {self.cmp[1]} {self.cmp[0]} {self.cmp[2]}]'
             m = ('|/' if self.neg else '| ') if not self.edge else self.edge
             return f'[{m} {self.operand}]'
         return f'({self.kind.upper()} {" ".join(map(repr, self.children))})'
@@ -201,27 +168,32 @@ def split_rungs(instrs):
         cur, has_out, has_box = [], False, False
 
     for ins in instrs:
-        if ins.mn in ('LD', 'LDN'):
+        cm = CMP_RE.match(ins.mn)
+        cmp_kind = cm.group(1) if cm else None      # 'LD'/'A'/'O'
+        if ins.mn in ('LD', 'LDN') or cmp_kind == 'LD':
             if has_out or has_box:
                 flush()
             cur.append(ins)
-        elif ins.mn in ('A', 'AN', 'O', 'ON'):
+        elif ins.mn in ('A', 'AN', 'O', 'ON') or cmp_kind in ('A', 'O'):
             if has_box:
                 flush()
-                # 视作 LD/LDN（A→LD，AN→LDN；O/ON 在栈空时亦同）
-                mn2 = {'A': 'LD', 'AN': 'LDN', 'O': 'LD', 'ON': 'LDN'}[ins.mn]
-                cur.append(Instr(ins.off, mn2, ins.ops, ins.raw, ins.size))
+                # 视作 LD/LDN（A→LD，AN→LDN；O/ON 在栈空时亦同；比较触点同理）
+                if cmp_kind:
+                    cur.append(Instr(ins.off, 'LD' + ins.mn[1:], ins.ops, ins.raw, ins.size))
+                else:
+                    mn2 = {'A': 'LD', 'AN': 'LDN', 'O': 'LD', 'ON': 'LDN'}[ins.mn]
+                    cur.append(Instr(ins.off, mn2, ins.ops, ins.raw, ins.size))
             else:
                 cur.append(ins)
         elif ins.mn in ('=', 'S', 'R'):
             cur.append(ins)
             has_out = True
-        elif ins.mn in ('TON', 'TONR', 'TOF', 'TP', 'CTU', 'CTD', 'CTUD',
-                        'CALL', 'CALL_LIB') or ins.mn.startswith('MOV'):
+        elif ins.mn in ('EU', 'ED', 'NOT', 'ALD', 'OLD', 'LPS', 'LRD', 'LPP', 'LDS'):
+            cur.append(ins)
+        else:
+            # 盒指令（MOV/运算/逻辑/移位/转换/字符串/表/通讯/定时器/计数器/CALL…）终止能流
             cur.append(ins)
             has_box = True
-        else:
-            cur.append(ins)
     flush()
     return rungs
 
@@ -234,33 +206,61 @@ def build_tree(rung):
 
     for ins in rung:
         mn = ins.mn
-        if mn in ('LD', 'LDN'):
+        cm = CMP_RE.match(mn)
+        if cm:                                      # 比较触点（LDB=/AW>=/OD< …）
+            leaf = Expr('leaf', cmp=(mn, ins.ops[0] if len(ins.ops) > 0 else '',
+                                     ins.ops[1] if len(ins.ops) > 1 else ''))
+            ck = cm.group(1)
+            if ck == 'LD' or not logic_stack:
+                logic_stack.append(leaf)            # 栈空时 A/O 类比较按 LD 处理
+            elif ck == 'A':
+                top = logic_stack.pop()
+                logic_stack.append(Expr('and', children=[top, leaf]))
+            else:
+                top = logic_stack.pop()
+                logic_stack.append(Expr('or', children=[top, leaf]))
+        elif mn in ('LD', 'LDN'):
             logic_stack.append(Expr('leaf', ins.ops[0], neg=(mn == 'LDN')))
         elif mn in ('A', 'AN'):
             leaf = Expr('leaf', ins.ops[0], neg=(mn == 'AN'))
+            if not logic_stack:
+                logic_stack.append(leaf); continue
             top = logic_stack.pop()
             logic_stack.append(Expr('and', children=[top, leaf]))
         elif mn in ('O', 'ON'):
             leaf = Expr('leaf', ins.ops[0], neg=(mn == 'ON'))
+            if not logic_stack:
+                logic_stack.append(leaf); continue
             top = logic_stack.pop()
             logic_stack.append(Expr('or', children=[top, leaf]))
         elif mn == 'ALD':
+            if len(logic_stack) < 2:                # 防御：坏 STL 不崩（root cause 见 docs）
+                continue
             b = logic_stack.pop(); a = logic_stack.pop()
             logic_stack.append(Expr('and', children=[a, b]))
         elif mn == 'OLD':
+            if len(logic_stack) < 2:
+                continue
             b = logic_stack.pop(); a = logic_stack.pop()
             logic_stack.append(Expr('or', children=[a, b]))
         elif mn == 'EU':
+            if not logic_stack:
+                continue
             top = logic_stack.pop()
             logic_stack.append(Expr('and', children=[top, Expr('leaf', edge='P')]))
         elif mn == 'ED':
+            if not logic_stack:
+                continue
             top = logic_stack.pop()
             logic_stack.append(Expr('and', children=[top, Expr('leaf', edge='N')]))
         elif mn == 'NOT':
+            if not logic_stack:
+                continue
             top = logic_stack.pop()
             logic_stack.append(Expr('and', children=[top, Expr('leaf', notc=True)]))
         elif mn == 'LPS':
-            logic_stack.append(logic_stack[-1])
+            if logic_stack:
+                logic_stack.append(logic_stack[-1])
         elif mn == 'LRD':
             pass  # 复制读：布局上不变
         elif mn == 'LPP':
@@ -333,6 +333,15 @@ def layout_network(instrs, pin_resolver):
         if node is None:
             return 0
         if node.kind == 'leaf':
+            if node.cmp:
+                mn, op0, op1 = node.cmp
+                cm = CMP_RE.match(mn)
+                rel = (cm.group(2) if cm else '') + (cm.group(3) if cm else '')
+                cells.append({'row': y, 'col': x, 'type': 'CMP',
+                              'code': CMP_CELL.get(rel, 0xaa), 'subtype': 'contact',
+                              'operand': f'{op0} {mn[2:] if mn.startswith(("LD","A","O")) else mn} {op1}',
+                              'mn': mn, 'op0': str(op0), 'op1': str(op1)})
+                return 1
             if node.edge == 'P':
                 t, code = 'EU', CELL['EU']
             elif node.edge == 'N':
@@ -525,6 +534,13 @@ def parse_block(path):
             if cur_pou is not None:
                 cur_pou['library_record'] = {'length': ln, 'plain': plain_rec.hex()}
                 cur_pou['protected'] = True
+                # 记录明文 = 库 POU 的指令流（无网络边界表，整流反汇编）
+                try:
+                    lib_instrs = decode_network(plain_rec)
+                    cur_pou['library_stl'] = [
+                        f'{i.mn} {" ".join(map(str, i.ops))}'.strip() for i in lib_instrs]
+                except Exception:
+                    pass
             continue
         else:  # 普通网络块
             if cur_pou is not None:
