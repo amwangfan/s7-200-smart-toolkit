@@ -48,11 +48,13 @@ EVENT_REASONS = {
     0: "UNKNOWN", 1: "POWER_ON_ACTION", 2: "COMMUNICATION", 3: "PROGRAM_EXEC",
     4: "SCAN_CNT_LIMIT", 5: "MC_INSERTED", 6: "MISSING_DEVICE", 7: "DEVICE_PARAM",
     8: "FW_UPDATE", 9: "BROWNOUT", 10: "SB_SM_BOARD_FAIL", 11: "WATCHDOG",
+    0x11: "COMMUNICATION_CMD",  # 真机实测：通信发起 RUN/STOP 切换
 }
 EVENT_REASONS_CN = {
     0: "未知", 1: "上电动作", 2: "通信", 3: "程序执行", 4: "扫描次数限制",
     5: "存储卡插入", 6: "设备缺失", 7: "设备参数", 8: "固件更新",
     9: "电源跌落", 10: "SB/SM 板故障", 11: "看门狗",
+    0x11: "通信命令",
 }
 
 
@@ -72,11 +74,29 @@ class SmartDiag:
         proto = self.c.protocol
         header = struct.pack(">BBHHHH", 0x32, 0x07, 0, proto._next_sequence(),
                              len(param), len(data))
+        pdu = header + param + data
+        conn = getattr(self.c, "connection", None)
         try:
-            resp = self.c._send_receive(header + param + data)
-            ec, ecode = _err(resp)
-            if ec == 0 and ecode == 0:
+            if conn is not None and hasattr(conn, "send_data") and hasattr(conn, "receive_data"):
+                # 绕过 snap7 对 USERDATA data_len 的严格校验：
+                # SMART sub=0x18 固件在 ff 09 <len> 中只填 0x0002（count 长度），
+                # 后续 N×10B 记录裸跟在后，snap7 会抛 "Data item contains trailing bytes"。
+                conn.send_data(pdu)
+                raw = conn.receive_data()
+                if len(raw) < 10 or raw[0] != 0x32:
+                    raise DiagError(stage, -1, -1, f"异常 S7 应答头: {raw[:10].hex(' ')}")
+                plen, dlen = struct.unpack(">HH", raw[6:10])
+                rp = bytes(raw[10:10 + plen])
+                rd = bytes(raw[10 + plen:10 + plen + dlen])
+                resp = {"raw_parameters": rp, "raw_data": rd, "error_class": 0, "error_code": 0}
                 ec, ecode = _userdata_err(resp)
+            else:
+                resp = self.c._send_receive(pdu)
+                ec, ecode = _err(resp)
+                if ec == 0 and ecode == 0:
+                    ec, ecode = _userdata_err(resp)
+        except DiagError:
+            raise
         except Exception as e:
             ec, ecode = _err(e)
             resp = None
@@ -94,6 +114,9 @@ class SmartDiag:
         rd = resp.get("raw_data", b"") or b""
         if len(rd) >= 4 and rd[0] == 0xFF and rd[1] == 0x09:
             dlen = struct.unpack(">H", rd[2:4])[0]
+            # 真机实证：sub=0x18 固件在 dlen 只写 2（count 长度），N×10B 紧随其后
+            if dlen == 2 and len(rd) > 6:
+                return bytes(rd[4:])
             return bytes(rd[4:4 + dlen])
         return b""
 
@@ -214,10 +237,18 @@ def _selftest():
         print(f"    [{e['time']}] {EVENT_CODES_CN.get(e['code'])} / "
               f"{EVENT_REASONS_CN.get(e['reason'])} / 致命码={e['fatal_code']:#06x}")
 
-    # --- 2. 空日志 ---
+    # --- 2. 空日志 + 固件 dlen=2 quirk 回归 ---
     diag2 = SmartDiag(_FakeSmart(lambda pdu: _ack(0x18, b"\x00\x00")))
     assert diag2.read_event_log() == []
-    print("[自测] 空事件日志 OK")
+    # 模拟真机固件：ff 09 00 02 <count> <N×10B>（dlen 仅写 2，后续记录裸跟）
+    quirk_rd = b"\xff\x09\x00\x02" + struct.pack(">H", 2) + rec1 + rec2
+    quirk_rp = bytes([0x00, 0x01, 0x12, 0x08, 0x12, 0x88, 0x18, 0x01, 0, 0, 0, 0])
+    diag_q = SmartDiag(_FakeSmart(lambda pdu: {
+        "raw_parameters": quirk_rp, "raw_data": quirk_rd, "error_code": 0, "sequence": 1,
+    }))
+    ev_q = diag_q.read_event_log()
+    assert len(ev_q) == 2 and ev_q[1]["fatal_code"] == 3
+    print("[自测] 空事件日志 & 固件 dlen=2 quirk OK")
 
     # --- 3. 历史位列表：两页续读 ---
     page1 = struct.pack(">3H", 0x6300, 0x6301, 0x6302)

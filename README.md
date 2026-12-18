@@ -52,10 +52,10 @@ python3 src/ladparse.py myblocks/OB1.bin # 块→梯形图 JSON 模型→SVG
 python3 src/stl2lad.py  examples/sorting.stl   # STL→梯形图 SVG（正向）
 
 # ⑤ 运维四件套（密码鉴权 / 诊断 / 时钟 / 强制）
-python3 src/plc_auth.py  --ip 192.168.1.10 --password 123456   # 受保护 CPU 鉴权
-python3 src/plc_diag.py  --ip 192.168.1.10                     # 事件历史
-python3 src/plc_clock.py --ip 192.168.1.10 --set-now           # 校时
-python3 src/plc_force.py --ip 192.168.1.10 --force Q0.0=1 --yes
+python3 src/plc_auth.py  192.168.1.10 login --password 123456       # 受保护 CPU 鉴权
+python3 src/plc_diag.py  192.168.1.10 events                        # 事件历史
+python3 src/plc_clock.py 192.168.1.10 set "2026-12-18 20:00:00"     # 校时（read/run/stop）
+python3 src/plc_force.py --yes 192.168.1.10 force Q0.0 1            # 强制（unforce/unforce-all）
 
 # ⑥ 在线比较与功率流监控
 python3 src/compare.py   myblocks/OB1.bin --ip 192.168.1.10    # 工程 vs PLC
@@ -113,8 +113,11 @@ docs/              全部逆向工程文档（每条结论附证据位置）
 ## 方法与验证
 
 全部结论来自对 Micro/WIN SMART 官方组件（commL7/blockbuilder/compilers 等）
-的 Ghidra 静态反编译，并用从真实 PLC 上传的程序块做逐字节交叉验证：
-汇编器重组装真实程序 100% 一致；块长度方程三样本闭合；下载组包与协议文档逐字节一致。
+的 Ghidra 静态反编译，并在真实 S7-200 SMART 硬件（含 SR30 / CR40, FW V2.2.1）上完成闭环验证：
+- **真机已验证**：0xFA 块下载（官方块回灌与纯自建 OB1 块 `_INSE` 激活并 RUN 执行，12 类指令硬件运算全部通过）、
+  0x1D/0x1E/0x1F 块上传、在线字节/语义比较、时钟读写与 RUN/STOP、事件历史读取、
+  I/Q/V 强制与解除、无密码 CPU 鉴权握手（`0xD6/0x05` 幂等）；
+- **离线验证**：汇编器重组装 1080/1080 条库/用户样本 100% 逐字节一致；SDB0/DB1 round-trip 逐字节一致。
 
 ## 法律与免责
 

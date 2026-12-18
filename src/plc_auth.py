@@ -165,11 +165,11 @@ class SmartAuth:
         return True
 
     def logout(self):
-        """释放鉴权。D6/04「已释放」容忍（幂等）。"""
+        """释放鉴权。D6/04「已释放」/ D6/05「无密码」/ D2/41「无保护级别」容忍（幂等）。"""
         try:
             self.release()
         except AuthError as e:
-            if (e.eclass, e.ecode) in ((0xD6, 0x04), (0xD6, 0x05)):
+            if (e.eclass, e.ecode) in ((0xD6, 0x04), (0xD6, 0x05), (0xD2, 0x41)):
                 self.authorized = False
                 return True
             raise

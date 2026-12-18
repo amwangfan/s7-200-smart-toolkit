@@ -37,7 +37,15 @@ resp data  = ff 09 <len16BE> <payload>
 - 分页：`more`=param[9]；续读时令牌 = 应答 param[7:9] 原样回填到
   下一帧请求 param[7:9]（FUN_10012e30 中的 0xcb1/0xcb2 ← 0x10b1/0x10b2）。
 
-## sub=0x18 事件日志记录布局
+## sub=0x18 事件日志记录布局（真机已实证）
+
+真机固件（CPU CR40, FW V2.2.1）实测回包特征：
+- **数据项长度字段 quirk**：应答数据区为 `ff 09 00 02 <count:2B BE> <N × 10B 记录>`——
+  固件在 `ff 09` 后的 2 字节长度里**只填了 `0x0002`**（即 `count` 自身长度），将后续
+  `N × 10B` 事件记录直接裸跟在同一数据段内（S7 头 `dlen` 覆盖全长）。
+  标准 S7 解析器（如 python-snap7 `_send_receive`）会报 `Data item contains trailing bytes`，
+  因此 `src/plc_diag.py` 通过底层连接直接收发并完整解析 `rd[4:]`。
+- **排序**：**最新事件在前**（实测顺序：最近一次上电/切 RUN 在索引 0，更早的启停/断电依次排后）。
 
 payload：`count(2B BE)` + N × 10B 记录，记录从 payload[2] 开始：
 
@@ -59,20 +67,22 @@ wMilliseconds=0）、`out+0x18` = BE16（fatal error code）。
 `eCOMMCOMPASS_EVENT_LOG_REASONS` 的符号名，**按声明顺序从 0 编号**
 （顺序推断，数值未在线验证）：
 
-事件码：0=NO_EVENT, 1=POWER_UP, 2=TRANSITION_TO_RUN, 3=TRANSITION_TO_STOP,
+事件码（1/2/3/5 已真机验证）：0=NO_EVENT, 1=POWER_UP, 2=TRANSITION_TO_RUN, 3=TRANSITION_TO_STOP,
 4=WARM_RESTART, 5=POWER_DOWN, 6=RUN_INHIBIT, 7=RESET_TO_FACTORY,
 8=ALARM_EVENT, 9=FATAL_ERROR
 
 原因：0=UNKNOWN, 1=POWER_ON_ACTION, 2=COMMUNICATION, 3=PROGRAM_EXEC,
 4=SCAN_CNT_LIMIT, 5=MC_INSERTED, 6=MISSING_DEVICE, 7=DEVICE_PARAM,
-8=FW_UPDATE, 9=BROWNOUT, 10=SB_SM_BOARD_FAIL, 11=WATCHDOG
+8=FW_UPDATE, 9=BROWNOUT, 10=SB_SM_BOARD_FAIL, 11=WATCHDOG,
+**0x11=COMMUNICATION_CMD（真机实测：远程通信发起 RUN/STOP 切换）**
 
 ## sub=0x13 历史位列表
 
 - 应答 payload = u16（BE）数组，DLL 将其 byteswap 后按字数组返回
   （FUN_10012e30，缓冲 10000B 上限）。
 - 分页协议同上（param[9]=more，param[7:9]=令牌）。
-- 每个 u16 的语义由上位机层解释（疑为事件/报警位号），**未确认**。
+- 每个 u16 的语义由上位机层解释（疑为事件/报警位号），**未确认**；
+  在 CPU CR40 FW V2.2.1 实测返回 `0x8001`（当前状态不允许 / 未启用）。
 
 ## 备用通道（未实现，仅记录）
 
@@ -80,13 +90,13 @@ FUN_100055e0 的另一分支：当连接参数满足 `param_2>1 && param_3>3` �
 改用已实现的块上传协议（0x1D/0x1E/0x1F）直接上传块 **`_0D00000A`**
 （块类型 0x0D，块号 10）再本地解析 —— 即事件日志在 CPU 内以
 "0x0D 类块"形式存储。需要原始日志块时可用 `src/upload.py` 上传
-`_0D00000A` 自行解析（格式未逆向，**未确认**）。
+`_0D00000A` 自行解析（FW V2.2.1 不存在此块，返回 `0xD2/0x09`；更高固件待验证）。
 
 ## 未确认项
 
-- 事件码/原因枚举的数值映射为类型库声明顺序推断。
-- 事件排序（新→旧 或 旧→新）、环形缓冲容量未验证。
-- sub=0x13 历史位列表的语义。
+- 其余事件码（4/6/7/8/9）与原因枚举（除 0x00/0x11 外）的精确数值映射。
+- 环形缓冲上限（本次真机读出 16 条历史事件）。
+- sub=0x13 历史位列表的语义与启用条件。
 - 致命错误码（rec[8:10]）的码表（FATAL_ERROR 明细）未提取；
   Res409.dll 资源串中有大量事件文本（"Power up"/"Fatal error"/
   "Scan watchdog timeout" 等），但 资源ID↔事件码 的映射在 UI 层

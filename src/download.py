@@ -35,8 +35,16 @@ def _err(resp_or_exc):
         return (-1, -1)
     if isinstance(resp_or_exc, dict):
         return resp_or_exc.get("error_class") or 0, resp_or_exc.get("error_code") or 0
-    m = re.search(r"class=0x([0-9a-fA-F]+), code=0x([0-9a-fA-F]+)", str(resp_or_exc))
-    return (int(m.group(1), 16), int(m.group(2), 16)) if m else (-1, -1)
+    s = str(resp_or_exc)
+    m = re.search(r"class=0x([0-9a-fA-F]+), code=0x([0-9a-fA-F]+)", s)
+    if m:
+        return int(m.group(1), 16), int(m.group(2), 16)
+    # python-snap7 USERDATA 报错格式："... (0xd605)" 或 "error 0x8001:"
+    m2 = re.search(r"\(0x([0-9a-fA-F]{4})\)|error 0x([0-9a-fA-F]{4})", s)
+    if m2:
+        val = int(m2.group(1) or m2.group(2), 16)
+        return (val >> 8) & 0xFF, val & 0xFF
+    return (-1, -1)
 
 
 class SmartDownloader:
@@ -72,13 +80,13 @@ class SmartDownloader:
         self._xfer(param, stage=service)
 
     def delete_block(self, block_type, block_num):
-        """删除旧块；块不存在(80/01)容忍"""
+        """删除旧块；块不存在(80/01 或 d2/09)容忍"""
         _, name8 = _filename(block_type, block_num)
         try:
             self.pi_service(name8, "_DELE")
             return True
         except DownloadError as e:
-            if (e.eclass, e.ecode) == (0x80, 0x01):
+            if (e.eclass, e.ecode) in ((0x80, 0x01), (0xD2, 0x09)):
                 return False
             raise
 
@@ -145,7 +153,8 @@ class SmartDownloader:
         return True
 
 
-def download_file(smart, path, block_type=None, block_num=None, delete_first=True):
+def download_file(smart, path, block_type=None, block_num=None,
+                  delete_first=True, on_progress=None):
     """从块镜像文件下载。类型/块号缺省时从块头自描述字节读取（块[5]=类型, 块[6:8]=块号BE）"""
     data = open(path, "rb").read()
     if data[:2] != b"pp":
@@ -159,4 +168,5 @@ def download_file(smart, path, block_type=None, block_num=None, delete_first=Tru
     if block_num is None:
         block_num = struct.unpack(">H", data[6:8])[0]
     dl = SmartDownloader(smart)
-    return dl.download_block(block_type, block_num, data, delete_first)
+    return dl.download_block(block_type, block_num, data,
+                             delete_first=delete_first, on_progress=on_progress)

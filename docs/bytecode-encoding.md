@@ -120,7 +120,7 @@ opcode 栏：`XX`=单字节；`fe XX`=双字节扩展；`0..6`=紧凑高4位。
 | STL | opcode | 格式 | 实证样本 |
 |---|---|---|---|
 | MOVB/MOVW/MOVD s,d | d8/d9/da | D | `d8 50 80 89 76`=MOVB 16#80,VB2422（hex 字面量 1B+desc 0x50） |
-| MOVR s,d | fe38 | I | 类推（REAL 字面量=desc 0x70+4B float，课程程序实测编码） |
+| MOVR s,d | fe38 | I | 真机实证（REAL 字面量=desc 0x70+4B float，`MOVR 100.0, VD210` 硬件运行通过） |
 | BIR/BIW | fe71/fe72 | I | sig |
 | +I/-I/+D/-D | aa/ac/ab/ad | D | 库样本 `ab 4d 00 00 00 04`=+D 4,AC1（指针自增） |
 | MUL/DIV | ae/af | D | sig（IN1=W, IN2=D） |
@@ -131,8 +131,8 @@ opcode 栏：`XX`=单字节；`fe XX`=双字节扩展；`0..6`=紧凑高4位。
 | ORB/ORW/ORD | f2/ba/bb | D | 库样本 |
 | XORB/XORW/XORD | f3/bc/bd | D | 库样本 `bd 00 80 5e 80 33`=XORD VD94,VD51 |
 | INVB/INVW/INVD | f4/be/bf | D | sig |
-| SRB/SRW/SRD、SLB/SLW/SLD | fe27/fe2d/fe2f、fe28/fe2e/fe30 | I | 库样本 SRD |
-| RRB/RRW/RRD、RLB/RLW/RLD | fe25/fe29/fe2b、fe26/fe2a/fe2c | I | sig |
+| SRB/SRW/SRD、SLB/SLW/SLD | fe27/fe2d/fe2f、fe28/fe2e/fe30 | E | 真机实证：`fe 2e 00 80 f8 40 04`=SLW VW248,4（FormatI 被 `_INSE` 拒 `0xD2/0x02`，改 FormatE 硬件运算正确） |
+| RRB/RRW/RRD、RLB/RLW/RLD | fe25/fe29/fe2b、fe26/fe2a/fe2c | E | 同族 FormatE |
 | SHRB DATA,S_BIT,N | fe07 | E | sig（3 操作数，推断） |
 | BCDI/IBCD | c8/c9 | D | sig |
 | BTI/ITB/ITD/DTI | fe6a/fe6b/fe6c/fe6d | I | 库样本 `fe 6d c0 e0 12`=DTI AC0,LW18、`fe 6c cc`=ITD AC0,AC0 |
@@ -486,31 +486,31 @@ F=op+u8 G=op+u16BE H=op+u32BE I=fe op+desc+操作数 J=fe 23 盒调用。
 | fe21 | R | E | 位,B | 样本 |
 | fe22 | RI | E | 位,B |  |
 | fe23 | CALL | J |  | 样本 |
-| fe25 | RRB | I | B,B |  |
-| fe26 | RLB | I | B,B |  |
-| fe27 | SRB | I | B,B |  |
-| fe28 | SLB | I | B,B |  |
-| fe29 | RRW | I | W,B |  |
-| fe2a | RLW | I | W,B |  |
-| fe2b | RRD | I | D,B |  |
-| fe2c | RLD | I | D,B |  |
-| fe2d | SRW | I | W,B |  |
-| fe2e | SLW | I | W,B |  |
-| fe2f | SRD | I | D,B | 样本 |
-| fe30 | SLD | I | D,B |  |
+| fe25 | RRB | E | B,B |  |
+| fe26 | RLB | E | B,B |  |
+| fe27 | SRB | E | B,B |  |
+| fe28 | SLB | E | B,B |  |
+| fe29 | RRW | E | W,B |  |
+| fe2a | RLW | E | W,B |  |
+| fe2b | RRD | E | D,B |  |
+| fe2c | RLD | E | D,B |  |
+| fe2d | SRW | E | W,B |  |
+| fe2e | SLW | E | W,B | 真机 |
+| fe2f | SRD | E | D,B | 样本 |
+| fe30 | SLD | E | D,B |  |
 | fe31 | SEG | I | B,B |  |
-| fe32 | +R | I | R,R |  |
+| fe32 | +R | I | R,R | 真机 |
 | fe33 | -R | I | R,R |  |
 | fe34 | \*R | I | R,R | 样本 |
 | fe35 | /R | I | R,R | 样本 |
-| fe36 | DTR | I | D,D | 样本 |
+| fe36 | DTR | I | D,D | 真机 |
 | fe37 | TRUNC | I | R,D |  |
-| fe38 | MOVR | I | R,D | 课程 |
+| fe38 | MOVR | I | R,D | 真机 |
 | fe39 | LDR= | I | R,R |  |
 | fe3a | LDR<= | I | R,R |  |
-| fe3b | LDR>= | I | R,R | 课程 |
+| fe3b | LDR>= | I | R,R | 真机 |
 | fe3c | AR= | I | R,R |  |
-| fe3d | AR<= | I | R,R | 课程 |
+| fe3d | AR<= | I | R,R | 真机 |
 | fe3e | AR>= | I | R,R |  |
 | fe3f | OR= | I | R,R |  |
 | fe40 | OR<= | I | R,R |  |

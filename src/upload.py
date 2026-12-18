@@ -14,9 +14,15 @@ opensmart/upload.py — S7-200 SMART 程序块上传器（逆向成果实现）
 import re
 import struct
 
-from download import DownloadError, _err, _filename
+from download import BLOCK_TYPE_CODES, DownloadError, _err
 
-UPLOAD_DATA_MARKERS = (0x00FD, 0x00FB)     # SMART=0x00FD（文档实证）；0x00FB 兼容经典 S7
+UPLOAD_DATA_MARKERS = (0x00FD, 0x00FB)     # SMART=0x00FD（真机实证）；0x00FB 兼容经典 S7
+
+
+def _upload_filename(block_type, block_num, fs="A"):
+    """上传文件名：'_0800001A' 形式（A=Active 工作存储区；下载用 P=Passive）"""
+    tc = BLOCK_TYPE_CODES[block_type.upper()]
+    return f"_{tc:02X}{block_num:05d}{fs}"
 
 
 class SmartUploader:
@@ -48,18 +54,24 @@ class SmartUploader:
     # ---------- 协议步骤 ----------
     def start_upload(self, block_type, block_num):
         """0x1D 开始上传 → (upload_id, block_length|None)"""
-        fname, _ = _filename(block_type, block_num)
+        fname = _upload_filename(block_type, block_num, fs="A")
         param = bytes([0x1D]) + bytes(7) + bytes([len(fname)]) + fname.encode("ascii")
         resp = self._xfer(param, stage="0x1D开始上传")
         rp = resp.get("raw_parameters", b"") or b""
         rd = resp.get("raw_data", b"") or b""
         upload_id = rp[7] if len(rp) >= 8 else 0x01
         block_len = None
-        for blob in (rp, rd):            # 块长以 ASCII 十进制出现在参数或数据区（经典为6位）
-            m = re.search(rb"(\d{3,6})", blob)
-            if m:
-                block_len = int(m.group(1))
-                break
+        # 真机格式：rp[8]=ASCII长度(实测为7), rp[9:9+alen]="0005153"
+        if len(rp) >= 10 and 1 <= rp[8] <= len(rp) - 9:
+            s = rp[9:9 + rp[8]]
+            if s.isdigit():
+                block_len = int(s)
+        if block_len is None:
+            for blob in (rp, rd):
+                m = re.search(rb"(\d{3,8})", blob)
+                if m:
+                    block_len = int(m.group(1))
+                    break
         self.last_upload_id = upload_id
         return upload_id, block_len
 
